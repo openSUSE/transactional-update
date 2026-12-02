@@ -26,6 +26,7 @@
 #include <limits.h>
 #include <poll.h>
 #include <sched.h>
+#include <selinux/context.h>
 #include <selinux/restorecon.h>
 #include <selinux/selinux.h>
 #include <signal.h>
@@ -45,6 +46,7 @@ public:
     void addSupplements();
     void snapMount();
     void closeSnapshot(bool aborted=false);
+    void relabelRoot();
     int runCommand(char* argv[], bool inChroot, std::string* buffer);
     static int inotifyAdd(const char *pathname, const struct stat *sbuf, int type, struct FTW *ftwb);
     static int selinux_logging_callback(int type, const char *fmt, ...);
@@ -552,6 +554,97 @@ void Transaction::sendSignal(int signal) {
     }
 }
 
+// A package can ask for a relabel, for example a selinux-policy update
+// creates /etc/selinux/.autorelabel.  Relabel the root of the snapshot
+// here, while it is still writable, instead of on the next boot: the
+// boot would have to make the read-only snapshot writable again.
+//
+// The running kernel may not know the new types of the new policy yet.
+// setfiles runs in setfiles_mac_t (mac_admin) and checks the labels
+// against the new policy of the snapshot.  setfiles does not cross file
+// systems, so it labels only the root subvolume, not /etc, /var or the
+// other mounts.
+//
+// The marker /etc/selinux/.autorelabel-root-done tells the boot to
+// relabel only the other file systems.
+void Transaction::impl::relabelRoot() {
+    if (is_selinux_enabled() <= 0)
+        return;
+    fs::path selinuxDir = bindDir / "etc" / "selinux";
+    if (!fs::exists(selinuxDir / ".autorelabel"))
+        return;
+
+    std::string type = "targeted";
+    std::ifstream config(selinuxDir / "config");
+    for (std::string line; std::getline(config, line);) {
+        if (line.rfind("SELINUXTYPE=", 0) == 0)
+            type = line.substr(std::string("SELINUXTYPE=").length());
+    }
+
+    // The policy with the highest version
+    fs::path policy;
+    int version = -1;
+    for (auto const& entry: fs::directory_iterator{selinuxDir / type / "policy"}) {
+        std::string ext = entry.path().extension().string();
+        if (entry.path().stem() != "policy" || ext.length() < 2)
+            continue;
+        try {
+            int v = std::stoi(ext.substr(1));
+            if (v > version) {
+                version = v;
+                policy = entry.path();
+            }
+        } catch (std::exception&) {}
+    }
+    if (policy.empty())
+        throw std::runtime_error{"SELinux relabelling of the snapshot failed: no policy in " + (selinuxDir / type / "policy").native()};
+
+    // Options in .autorelabel, for example "-F"
+    std::string force;
+    std::ifstream autorelabel(selinuxDir / ".autorelabel");
+    autorelabel >> force;
+    if (force.rfind("-", 0) != 0)
+        force.clear();
+
+    std::string fileContexts = (selinuxDir / type / "contexts" / "files" / "file_contexts").native();
+    std::vector<std::string> args = {"/sbin/setfiles", "-T", "0", "-c", policy.native(), "-r", bindDir.native(), fileContexts, bindDir.native()};
+    if (!force.empty())
+        args.insert(args.begin() + 1, force);
+
+    tulog.info("Relabelling the root of the snapshot with ", policy.native());
+    pid_t childPid = fork();
+    if (childPid < 0) {
+        throw std::runtime_error{"Forking for SELinux relabelling failed: " + std::string(strerror(errno))};
+    } else if (childPid == 0) {
+        char* current = nullptr;
+        if (getcon(&current) < 0) {
+            tulog.error("SELinux: cannot get the current context: " + std::string(strerror(errno)));
+            _exit(1);
+        }
+        context_t context = context_new(current);
+        if (context == nullptr || context_type_set(context, "setfiles_mac_t") != 0 || setexeccon(context_str(context)) < 0) {
+            tulog.error("SELinux: cannot run setfiles in setfiles_mac_t: " + std::string(strerror(errno)));
+            _exit(1);
+        }
+        std::vector<char*> argv;
+        for (auto& arg: args)
+            argv.push_back(arg.data());
+        argv.push_back(nullptr);
+        execv(argv[0], argv.data());
+        tulog.error("SELinux: cannot execute setfiles: " + std::string(strerror(errno)));
+        _exit(1);
+    } else {
+        int status;
+        waitpid(childPid, &status, 0);
+        if ((WIFEXITED(status) && WEXITSTATUS(status) != 0) || WIFSIGNALED(status))
+            throw std::runtime_error{"SELinux relabelling of the snapshot failed."};
+    }
+
+    std::ofstream marker(selinuxDir / ".autorelabel-root-done");
+    if (!marker)
+        throw std::runtime_error{"Cannot create " + (selinuxDir / ".autorelabel-root-done").native()};
+}
+
 void Transaction::impl::closeSnapshot(bool aborted) {
     bool toDelete = false;
     sync();
@@ -629,6 +722,7 @@ void Transaction::finalize() {
     state.add("LAST_WORKING_SNAPSHOTS", pImpl->snapshotMgr->getCurrent());
     state.persist(pImpl->snapshot->getRoot());
 
+    this->pImpl->relabelRoot();
     this->pImpl->closeSnapshot();
 
     pImpl->snapshot.reset();
