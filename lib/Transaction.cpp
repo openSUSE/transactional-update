@@ -226,7 +226,13 @@ void Transaction::impl::snapMount() {
     mntVarTmp->setSource("tmpfs");
     dirsToMount.push_back(std::move(mntVarTmp));
 
-    // Mount platform specific GRUB directories for GRUB updates
+    // Support for various bootloader variants
+    // UAPI Boot Loader Specification mount point recommendations
+    if (BindMount{"/boot"}.isMount())
+        dirsToMount.push_back(std::make_unique<BindMount>("/boot"));
+    if (BindMount{"/efi"}.isMount())
+        dirsToMount.push_back(std::make_unique<BindMount>("/efi"));
+    // Platform specific GRUB directories for non-BLS GRUB
     if (fs::exists("/boot/grub2")) {
         for (auto& path: fs::directory_iterator("/boot/grub2")) {
             if (fs::is_directory(path)) {
@@ -235,8 +241,10 @@ void Transaction::impl::snapMount() {
             }
         }
     }
+    // Old location of EFI directory
     if (BindMount{"/boot/efi"}.isMount())
         dirsToMount.push_back(std::make_unique<BindMount>("/boot/efi"));
+    // IBM specific
     if (BindMount{"/boot/zipl"}.isMount())
         dirsToMount.push_back(std::make_unique<BindMount>("/boot/zipl"));
 
