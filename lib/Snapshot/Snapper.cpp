@@ -93,7 +93,14 @@ std::string Snapper::getCurrent() {
     std::smatch match;
 
     // snapper doesn't support the `apply` command for now, so use findmnt directly.
-    std::string id = Util::exec("findmnt --target /usr --raw --noheadings --output FSROOT --first-only --direction backward --types btrfs");
+    // With an active sysext /usr is an overlay mount, so findmnt will not find a
+    // btrfs filesystem there and returns with an error. In that case fall back to `/`.
+    std::string id;
+    try {
+        id = Util::exec("findmnt --target /usr --raw --noheadings --output FSROOT --first-only --direction backward --types btrfs");
+    } catch (const ExecutionException&) {
+        id.clear();
+    }
     bool found = std::regex_search(id, match, std::regex(".*.snapshots/(.*)/snapshot.*"));
     if (!found) {
         id = Util::exec("findmnt --target / --raw --noheadings --output FSROOT --first-only --direction backward --types btrfs");
