@@ -410,6 +410,23 @@ debug() {
 	[ -e "${mockdir_new_etc}/DirA0/NewFile" ]
 }
 
+@test "Excluded files" {
+	echo -n "old" > "${mockdir_old_etc}/fstab"
+	mkdir -p "${mockdir_old_etc}/Dir1/Subdir"
+	echo -n "old" > "${mockdir_old_etc}/Dir1/Subdir/File"
+	echo -n "old" > "${mockdir_old_etc}/File1"
+
+	$totest --keep-syncpoint --exclude fstab --exclude /Dir1 "${mockdir_old_etc}" "${mockdir_new_etc}" "${mockdir_syncpoint}"
+
+	echo "# Verify excluded files weren't copied"
+	[ ! -e "${mockdir_new_etc}/fstab" ]
+	[ ! -e "${mockdir_new_etc}/Dir1" ]
+	echo "# Verify other files were copied"
+	[ "$(cat "${mockdir_new_etc}/File1")" = "old" ]
+	echo "# Verify syncpoint was kept"
+	[ -d "${mockdir_syncpoint}" ]
+}
+
 @test "etc.syncpoint is skipped" {
 	mkdir -p "${mockdir_old_etc}/etc.syncpoint"
 	echo bla > "${mockdir_old_etc}/etc.syncpoint/file"

@@ -3,6 +3,7 @@
 
 #include <cstring>
 #include <fcntl.h>
+#include <getopt.h>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -13,6 +14,7 @@
 #include <sys/stat.h>
 #include <sys/xattr.h>
 #include <utime.h>
+#include <vector>
 
 using namespace std;
 
@@ -195,27 +197,50 @@ bool copy_xattrs(filesystem::path ref, filesystem::path target) {
     return true;
 }
 
+bool is_excluded(const filesystem::path& entry, const vector<filesystem::path>& excludes) {
+    for (const auto& exclude : excludes) {
+        if (entry == exclude || entry.native().rfind(exclude.native() + "/", 0) == 0)
+            return true;
+    }
+    return false;
+}
+
 int main(int argc, const char* argv[])
 {
     bool dry_run = false;
     bool keep_syncpoint = false;
-    int argpos = 1;
+    vector<filesystem::path> excludes;
     filesystem::path syncpoint = "/etc/etc.syncpoint";
     filesystem::path currentdir = "/etc";
     filesystem::path parentdir;
 
-    if (argc > 1) {
-        if (string(argv[1]) == "--dry-run" || string(argv[1]) == "-n") {
+    static const struct option long_options[] = {
+        {"dry-run", no_argument, nullptr, 'n'},
+        {"keep-syncpoint", no_argument, nullptr, 'k'},
+        {"exclude", required_argument, nullptr, 'x'},
+        {nullptr, 0, nullptr, 0}
+    };
+    int opt;
+    while ((opt = getopt_long(argc, (char* const*)argv, "+n", long_options, nullptr)) != -1) {
+        switch (opt) {
+        case 'n':
             dry_run = true;
-            argpos++;
-        } else if (string(argv[1]) == "--keep-syncpoint") {
+            break;
+        case 'k':
             keep_syncpoint = true;
-            argpos++;
+            break;
+        case 'x':
+            // Entries are stored relative to the synced directories, i.e. as "./<path>"
+            excludes.push_back(filesystem::path(".") / filesystem::path(optarg).relative_path());
+            break;
+        default:
+            _exit(1);
         }
     }
+    int argpos = optind;
     if (argc - argpos != 3) {
         cerr << "Wrong number of arguments." << endl;
-        cerr << "Arguments: [--dry-run|-n] [--keep-syncpoint] <parent etc> <current etc> <reference etc>" << endl;
+        cerr << "Arguments: [--dry-run|-n] [--keep-syncpoint] [--exclude <path>]... <parent etc> <current etc> <reference etc>" << endl;
         _exit(1);
     }
 
@@ -326,6 +351,10 @@ int main(int argc, const char* argv[])
     // Process generated list
     if (!dry_run) {
         for(auto it = DIFFTOCURRENT.begin(); it != DIFFTOCURRENT.end(); ++it) {
+            if (is_excluded(it->first, excludes)) {
+                cout << "Excluded: " << it->first << endl;
+                continue;
+            }
             if (it->second == SYNC_ACTIONS::RECURSIVE_SKIP) {
                 auto potentialContains = DIFFTOCURRENT.lower_bound(it->first);
                 if (it->first != potentialContains->first) {
