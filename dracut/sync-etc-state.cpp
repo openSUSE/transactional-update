@@ -284,11 +284,12 @@ int main(int argc, const char* argv[])
                 DIFFTOCURRENT.emplace(dir_entry, SYNC_ACTIONS::DELETE);
                 if (filesystem::is_directory(currentdir / dir_entry)) {
                     // If some file was changed or added within that directory in the new snapshot, then don't delete dir.
-                    // First retrieve the lexicographically closest entry, then delete anything starting with that name.
-                    auto potentialContains = DIFFTOCURRENT.lower_bound(dir_entry);
-                    while (potentialContains->first.native().rfind(dir_entry.path().native(), 0) == 0) {
+                    // Entries below the directory directly follow the directory itself in the map, so check the
+                    // next entry (if any) for being part of the directory.
+                    auto potentialContains = DIFFTOCURRENT.upper_bound(dir_entry);
+                    if (potentialContains != DIFFTOCURRENT.end() &&
+                            potentialContains->first.native().rfind(dir_entry.path().native() + "/", 0) == 0) {
                         DIFFTOCURRENT[dir_entry] = SYNC_ACTIONS::SKIP;
-                        potentialContains++;
                     }
                 }
             }
