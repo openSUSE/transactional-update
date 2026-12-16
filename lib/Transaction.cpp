@@ -576,12 +576,29 @@ void Transaction::impl::closeSnapshot(bool aborted) {
             input.close();
 
             if (current == base) {
-                tulog.info("Merging changes in /etc into the running system.");
+                // The running system's /etc may have been modified while the transaction was open, so a plain
+                // rsync of the snapshot's /etc would revert those changes. Instead do a three way merge
+                // against the state of /etc at the time the snapshot was created (the syncpoint created by
+                // the snapper plugin), applying only the changes done within the transaction.
+                fs::path syncpoint = bindDir / "etc" / "etc.syncpoint";
+                std::string compareWith;
+                std::ifstream compareInput(syncpoint / "transactional-update.comparewith");
+                compareInput >> compareWith;
+                compareInput.close();
+                if (compareWith == current && fs::exists("/usr/libexec/transactional-update-sync-etc-state")) {
+                    tulog.info("Merging changes in /etc into the running system.");
+                    Util::exec("/usr/libexec/transactional-update-sync-etc-state --keep-syncpoint --exclude 'fstab' '" + bindDir.native() + "/etc' /etc '" + syncpoint.native() + "'");
+                } else {
+                    // Without a reference state deleted files can't be distinguished from files added to the
+                    // running system in the meantime, so don't delete anything and don't overwrite newer files.
+                    tulog.info("Merging changes in /etc into the running system (without deletions, no reference state found).");
+                    Util::exec("rsync --archive --inplace --xattrs --acls --exclude 'fstab' --exclude 'etc.syncpoint' --update --quiet '" + bindDir.native() + "/etc/' /etc");
+                }
             } else {
                 tulog.info("Merging changes in /etc into the previous snapshot.");
                 targetRoot = snapshotMgr->open(base)->getRoot();
+                Util::exec("rsync --archive --inplace --xattrs --acls --exclude 'fstab' --exclude 'etc.syncpoint' --delete --quiet '" + bindDir.native() + "/etc/' " + targetRoot.native() + "/etc");
             }
-            Util::exec("rsync --archive --inplace --xattrs --acls --exclude 'fstab' --exclude 'etc.syncpoint' --delete --quiet '" + bindDir.native() + "/etc/' " + targetRoot.native() + "/etc");
         }
 
         TransactionalUpdate::Plugins plugins_without_transaction{nullptr, keepIfError};

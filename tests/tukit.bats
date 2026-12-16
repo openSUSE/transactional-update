@@ -245,26 +245,76 @@ getid() {
 	[[ "${LAST_WORKING_SNAPSHOTS}" == "1 8" ]]
 }
 
-@test "tukit --discard open (delete file in /etc) (ro)" {
-	extraunsharemounts="mount --bind /etc /etc;"
-	tukit --discard open && getid
-	tukit callext "${NEWID}" rm "{}/etc/file1.txt"
+# On a real system the running /etc is the /etc subvolume of the current snapshot
+# and the snapper plugin stores the state of /etc during snapshot creation in
+# etc/etc.syncpoint. Simulate both.
+@test "tukit --discard open (merge /etc into the running system) (ro)" {
+	[ -d /usr/libexec ] || skip "/usr/libexec doesn't exist on this system"
+	CURRENTID="$(cat "${snapdir}/current")"
+	liveetc="${snapdir}/${CURRENTID}/snapshot/etc"
+	mkdir -p "${TESTDIR}/libexec"
+	cp ../dracut/transactional-update-sync-etc-state "${TESTDIR}/libexec/"
+	extraunsharemounts="mount --bind '${liveetc}' /etc; mount --bind '${TESTDIR}/libexec' /usr/libexec;"
+	echo "File 1" > "${liveetc}/file1.txt"
+	echo "File 2" > "${liveetc}/file2.txt"
 
+	tukit --discard open && getid
+	rsync --archive --exclude etc.syncpoint "${snapdir}/${NEWID}/snapshot/etc/" "${snapdir}/${NEWID}/snapshot/etc/etc.syncpoint/"
+	echo "${CURRENTID}" > "${snapdir}/${NEWID}/snapshot/etc/etc.syncpoint/transactional-update.comparewith"
+
+	tukit callext "${NEWID}" rm "{}/etc/file1.txt"
+	tukit callext "${NEWID}" sh -c "echo 'File 3' > {}/etc/file3.txt"
 	echo "# Checking return value"
 	[ "${status}" -eq 0 ]
-	echo "# Verifying discard file is still there"
-	[ -e "${snapdir}/${NEWID}/snapshot/"*discard* ]
 
-	tukit close "${NEWID}" || true
+	# Concurrent changes to the running system while the transaction is open
+	echo "Concurrent" > "${liveetc}/concurrent.txt"
+	echo "File 2 modified" > "${liveetc}/file2.txt"
+
+	tukit close "${NEWID}"
+	echo "# Checking return value"
+	[ "${status}" -eq 0 ]
+	[[ "${output}" == *"No changes to the root file system - discarding snapshot."* ]]
 
 	echo "# Verifying the snapshot got deleted"
 	[ ! -e "${snapdir}/${NEWID}/snapshot" ]
-	echo "# Verifying it tries to merge the file back to the current system"
-	[[ "${output}" == *"No changes to the root file system - discarding snapshot."* ]]
-	echo "# Verifying the file gets deleted in the parent fs"
-	# Of course it's not intended that the test system will actually be modified, so
-	# verify it at least tries to do so, but is prevented by the unshare sandbox.
-	[[ "${output}" == *" delete_file: "*" failed: Permission denied"* ]]
+	echo "# Verifying the changes of the transaction were merged"
+	[ ! -e "${liveetc}/file1.txt" ]
+	[ "$(cat "${liveetc}/file3.txt")" = "File 3" ]
+	echo "# Verifying concurrent changes to the running system were preserved"
+	[ "$(cat "${liveetc}/concurrent.txt")" = "Concurrent" ]
+	[ "$(cat "${liveetc}/file2.txt")" = "File 2 modified" ]
+	[ ! -e "${liveetc}/etc.syncpoint" ]
+
+	# Restore original state
+	rm "${liveetc}/file2.txt" "${liveetc}/file3.txt" "${liveetc}/concurrent.txt"
+	echo "File 1" > "${liveetc}/file1.txt"
+}
+
+@test "tukit --discard open (merge /etc without reference state) (ro)" {
+	CURRENTID="$(cat "${snapdir}/current")"
+	liveetc="${snapdir}/${CURRENTID}/snapshot/etc"
+	extraunsharemounts="mount --bind '${liveetc}' /etc;"
+	echo "File 1" > "${liveetc}/file1.txt"
+
+	tukit --discard open && getid
+	tukit callext "${NEWID}" rm "{}/etc/file1.txt"
+	tukit callext "${NEWID}" sh -c "echo 'File 3' > {}/etc/file3.txt"
+	echo "Concurrent" > "${liveetc}/concurrent.txt"
+	tukit close "${NEWID}"
+	echo "# Checking return value"
+	[ "${status}" -eq 0 ]
+
+	echo "# Verifying the snapshot got deleted"
+	[ ! -e "${snapdir}/${NEWID}/snapshot" ]
+	echo "# Verifying new files were merged"
+	[ "$(cat "${liveetc}/file3.txt")" = "File 3" ]
+	echo "# Verifying nothing was deleted in the running system"
+	[ -e "${liveetc}/file1.txt" ]
+	[ "$(cat "${liveetc}/concurrent.txt")" = "Concurrent" ]
+
+	# Restore original state
+	rm "${liveetc}/file3.txt" "${liveetc}/concurrent.txt"
 }
 
 @test "tukit --discard open (with changes, after apply) (ro)" {
