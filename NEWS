@@ -2,6 +2,12 @@ transactional-update NEWS -- history of user-visible changes.
 
 Copyright (C) 2016-2025 Thorsten Kukuk, Ignaz Forster et al.
 
+Version 6.2.2 (2026-12-15)
+* snapper: Restore support for sysexts
+  [gh#openSUSE/transactional-update#187]
+* t-u: Support Boot Loader Specification directories
+  [boo#1291605]
+
 Version 6.2.1 (2026-11-23)
 * t-u: Fix automatic update selection with single-hyphen
   [bsc#1289270]
