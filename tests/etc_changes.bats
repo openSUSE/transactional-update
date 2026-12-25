@@ -384,6 +384,49 @@ debug() {
 	[ ! -e "${mockdir_new_etc}/File1" ]
 }
 
+@test "Directory deleted in old snapshot" {
+	for dir in "${mockdir_old_etc}" "${mockdir_new_etc}" "${mockdir_syncpoint}"; do
+		mkdir -p "${dir}/DirA/Subdir"
+		touch "${dir}/DirA/Subdir/File"
+		mkdir "${dir}/DirA0"
+		mkdir -p "${dir}/DirB/Subdir"
+		touch "${dir}/DirB/Subdir/File"
+	done
+	# Use one call, so all entries get the same timestamp
+	syncTimestamps $(find "${mockdir_old_etc}" "${mockdir_new_etc}" "${mockdir_syncpoint}" -mindepth 1)
+
+	# Delete directories in old snapshot
+	rm -r "${mockdir_old_etc}/DirA" "${mockdir_old_etc}/DirB"
+	# Change a directory with a similar name in new snapshot
+	touch "${mockdir_new_etc}/DirA0/NewFile"
+
+	run $totest "${mockdir_old_etc}" "${mockdir_new_etc}" "${mockdir_syncpoint}"
+
+	echo "# Verify directory deleted in old is deleted completely"
+	[ ! -e "${mockdir_new_etc}/DirA" ]
+	echo "# Verify directory deleted in old is deleted if it is the last entry"
+	[ ! -e "${mockdir_new_etc}/DirB" ]
+	echo "# Verify directory with similar name wasn't touched"
+	[ -e "${mockdir_new_etc}/DirA0/NewFile" ]
+}
+
+@test "Excluded files" {
+	echo -n "old" > "${mockdir_old_etc}/fstab"
+	mkdir -p "${mockdir_old_etc}/Dir1/Subdir"
+	echo -n "old" > "${mockdir_old_etc}/Dir1/Subdir/File"
+	echo -n "old" > "${mockdir_old_etc}/File1"
+
+	$totest --keep-syncpoint --exclude fstab --exclude /Dir1 "${mockdir_old_etc}" "${mockdir_new_etc}" "${mockdir_syncpoint}"
+
+	echo "# Verify excluded files weren't copied"
+	[ ! -e "${mockdir_new_etc}/fstab" ]
+	[ ! -e "${mockdir_new_etc}/Dir1" ]
+	echo "# Verify other files were copied"
+	[ "$(cat "${mockdir_new_etc}/File1")" = "old" ]
+	echo "# Verify syncpoint was kept"
+	[ -d "${mockdir_syncpoint}" ]
+}
+
 @test "etc.syncpoint is skipped" {
 	mkdir -p "${mockdir_old_etc}/etc.syncpoint"
 	echo bla > "${mockdir_old_etc}/etc.syncpoint/file"
