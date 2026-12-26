@@ -1195,9 +1195,12 @@ if [ -n "${ZYPPER_ARG}" ] || [ ${REWRITE_GRUB_CFG} -eq 1 ] \
     if [ ${REWRITE_INITRD} -eq 1 ]; then
         log_info "Creating new initrd"
         if is_bls; then
-            sdbootutil mkinitrd "${SNAPSHOT_ID}" | log_info -o
+            # The plugins of sdbootutil build the initrds when the snapshot
+            # is closed, so a dropped snapshot leaves the ESP untouched.
+            # Old plugins read the flag only after callext
+            tukit ${TUKIT_OPTS} callext "${SNAPSHOT_ID}" sh -c "mkdir -p {}/run/regenerate-initrd && touch {}/run/regenerate-initrd/all" | log_info -o
             if [ "${PIPESTATUS[0]}" -ne 0 ]; then
-                log_error "ERROR: sdbootutil mkinitrd failed!"
+                log_error "ERROR: initrd creation failed!"
                 EXITCODE=1
             else
                 REBUILD_KDUMP_INITRD=1
@@ -1257,16 +1260,10 @@ if [ -n "${ZYPPER_ARG}" ] || [ ${REWRITE_GRUB_CFG} -eq 1 ] \
 
     if [ ${REWRITE_BOOTLOADER} -eq 1 ]; then
         log_info "Writing new bootloader"
-        # NOTE: pbl has partial support of BLS. It will replace the
-        # shim bootloader, so for now we make a call of sdbootutil
-        # directly (bsc#1228864)
-        if is_bls; then
-            sdbootutil update "${SNAPSHOT_ID}" | log_info -o
-            if [ "${PIPESTATUS[0]}" -ne 0 ]; then
-                log_error "ERROR: sdbootutil update failed!"
-                EXITCODE=1
-            fi
-        else
+        # NOTE: pbl has partial support of BLS (bsc#1228864).  With BLS,
+        # the snapper plugin of sdbootutil updates the boot loader once
+        # the snapshot is the default
+        if ! is_bls; then
             tukit ${TUKIT_OPTS} call "${SNAPSHOT_ID}" /sbin/pbl --install | log_info -o
             if [ "${PIPESTATUS[0]}" -ne 0 ]; then
                 log_error "ERROR: /sbin/pbl --install failed!"
@@ -1296,6 +1293,12 @@ if [ -n "${ZYPPER_ARG}" ] || [ ${REWRITE_GRUB_CFG} -eq 1 ] \
         # Save the old snapshot or else it will get lost.
         save_tmp_state
         tukit ${TUKIT_OPTS} close "${SNAPSHOT_ID}" | log_info
+        if [ "${PIPESTATUS[0]}" -ne 0 ]; then
+            log_error "ERROR: Closing snapshot #${SNAPSHOT_ID} failed!"
+            # tukit removes the snapshot unless --keep is used
+            [ -e "${SNAPSHOT_DIR}/etc/fstab" ] || SNAPSHOT_ID=
+            quit 1
+        fi
     fi
 
     # If --drop-if-no-change is used, then the snapshot may not exist any more;
