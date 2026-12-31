@@ -497,6 +497,11 @@ parse_zypper_args_extra() {
                 log_error "ERROR: You cannot set '--root' in transactional-update."
                 quit 1
             fi
+            if [ "$1" == "--dry-run" ] || [ "$1" == "-D" ]; then
+                log_error "ERROR: You cannot set '--dry-run' in transactional-update."
+                log_error "Run zypper with --dry-run on the running system instead."
+                exit 1
+            fi
             ZYPPER_ARG_EXTRA+=("$1");
             shift
         fi
